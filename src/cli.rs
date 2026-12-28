@@ -1,8 +1,7 @@
 use std::{
-    collections::HashMap,
     env::current_dir,
     fs::canonicalize,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::{Command, Stdio},
 };
 
@@ -11,12 +10,12 @@ use crate::{
         CloneRepoSwitchConfig, Config, ConfigExport, SearchDirectory, SessionSortOrderConfig,
     },
     dirty_paths::DirtyUtf8Path,
-    execute_command, get_single_selection,
+    get_single_selection,
     marks::{marks_command, MarksCommand},
     picker::Preview,
     repos::RepoProvider,
     session::{create_sessions, normalize_session_name, SessionContainer},
-    tmux::Tmux,
+    tmux::{is_in_tmux_session, Tmux},
     Result, TmsError,
 };
 use clap::{Args, Parser, Subcommand};
@@ -571,64 +570,131 @@ fn sessions_subcommand(tmux: &Tmux) -> Result<()> {
 }
 
 fn rename_subcommand(args: &RenameCommand, tmux: &Tmux) -> Result<()> {
-    let new_session_name = &args.name;
+    let new_session_name = normalize_session_name(&args.name);
 
-    let current_session = tmux
-        .display_message("'#S'")
-        .trim()
-        .replace('\'', "")
-        .to_string();
+    // The id stays valid when the session is renamed
+    let session_id = tmux.display_message("#{session_id}").trim().to_string();
+    let current_session = tmux.display_message("#{session_name}").trim().to_string();
+    let session_path = tmux.display_message("#{session_path}");
+    let session_path = Path::new(session_path.trim_end_matches('\n'));
 
-    let panes = tmux.list_windows(
-        "'#{window_index}.#{pane_index},#{pane_current_command},#{pane_current_path}'",
-        None,
-    );
-
-    let mut paneid_to_pane_deatils: HashMap<String, HashMap<String, String>> = HashMap::new();
-    let all_panes: Vec<String> = panes
-        .trim()
-        .split('\n')
-        .map(|window| {
-            let mut _window: Vec<&str> = window.split(',').collect();
-
-            let pane_index = _window[0].replace('\'', "");
-            let pane_details: HashMap<String, String> = HashMap::from([
-                (String::from("command"), _window[1].to_string()),
-                (
-                    String::from("cwd"),
-                    _window[2].to_string().replace('\'', ""),
-                ),
-            ]);
-
-            paneid_to_pane_deatils.insert(pane_index.to_string(), pane_details);
-
-            pane_index.to_string()
-        })
-        .collect();
-
-    let first_pane_details = &paneid_to_pane_deatils[all_panes.first().unwrap()];
-
-    let new_session_path: String =
-        String::from(&first_pane_details["cwd"]).replace(&current_session, new_session_name);
-
-    let move_command_args: Vec<String> =
-        [first_pane_details["cwd"].clone(), new_session_path.clone()].to_vec();
-    execute_command("mv", move_command_args);
-
-    for pane_index in all_panes.iter() {
-        let pane_details = &paneid_to_pane_deatils[pane_index];
-
-        let old_path = &pane_details["cwd"];
-        let new_path = old_path.replace(&current_session, new_session_name);
-
-        let change_dir_cmd = format!("cd {new_path}");
-        tmux.send_keys(&change_dir_cmd, Some(pane_index));
+    if tmux.session_exists(&new_session_name) {
+        return Err(TmsError::RenameError)
+            .attach_printable(format!("Session {new_session_name} already exists"));
     }
 
-    tmux.rename_session(new_session_name);
-    tmux.attach_session(None, Some(&new_session_path));
+    // Has to be collected before the move, while the panes still report their old paths
+    let panes = tmux.list_session_panes(
+        "#{pane_id},#{pane_current_command},#{pane_current_path}",
+        &session_id,
+    );
+
+    let moved = if is_session_directory(session_path, &current_session) {
+        Some(rename_directory(session_path, &args.name)?)
+    } else {
+        eprintln!(
+            "Only renaming the session, its directory {} is not named after it",
+            session_path.display()
+        );
+        None
+    };
+
+    let output = tmux.rename_session(&session_id, &new_session_name);
+    if !output.status.success() {
+        if let Some((old_path, new_path)) = &moved {
+            std::fs::rename(new_path, old_path)
+                .change_context(TmsError::RenameError)
+                .attach_printable("Could not move the directory back to its old name")?;
+        }
+        return Err(TmsError::RenameError)
+            .attach_printable(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+
+    if let Some((old_path, new_path)) = &moved {
+        tmux.set_session_path(&session_id, &new_path.to_string()?);
+
+        for pane in panes.lines() {
+            let mut details = pane.splitn(3, ',');
+            let (Some(pane_id), Some(command), Some(cwd)) =
+                (details.next(), details.next(), details.next())
+            else {
+                continue;
+            };
+            let Ok(relative_path) = Path::new(cwd).strip_prefix(old_path) else {
+                continue;
+            };
+            if accepts_shell_input(pane_id, command) {
+                // Collecting the components avoids a trailing slash for an empty relative path
+                let new_cwd: PathBuf = new_path.join(relative_path).components().collect();
+                let new_cwd = new_cwd.to_string()?.replace('\'', r"'\''");
+                tmux.send_keys(&format!("cd '{new_cwd}'"), Some(pane_id));
+            }
+        }
+    }
+
+    if !is_in_tmux_session() {
+        tmux.attach_session(Some(&session_id), None);
+    }
 
     Ok(())
+}
+
+/// Whether the directory is named after the session. Sessions can be started anywhere, e.g. in the
+/// home directory, and unrelated directories must not be renamed along with them.
+fn is_session_directory(path: &Path, session_name: &str) -> bool {
+    // Sessions with otherwise identical names are prefixed with their parent directories
+    let name = session_name.rsplit('/').next().unwrap_or(session_name);
+    path.file_name()
+        .and_then(|dir| dir.to_str())
+        .is_some_and(|dir| normalize_session_name(dir) == normalize_session_name(name))
+}
+
+/// Renames the directory within its parent and returns the old and new paths
+fn rename_directory(path: &Path, new_name: &str) -> Result<(PathBuf, PathBuf)> {
+    let mut components = Path::new(new_name).components();
+    if !matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(name)), None) if name == new_name
+    ) {
+        return Err(TmsError::RenameError)
+            .attach_printable(format!("{new_name:?} is not a valid directory name"));
+    }
+
+    let (Some(parent), Some(old_name)) = (path.parent(), path.file_name()) else {
+        return Err(TmsError::RenameError)
+            .attach_printable(format!("Can not rename {}", path.display()));
+    };
+    // Panes report their paths with symlinks resolved
+    let parent = canonicalize(parent)
+        .change_context(TmsError::RenameError)
+        .attach_printable_lazy(|| format!("Could not access {}", parent.display()))?;
+    let old_path = parent.join(old_name);
+    let new_path = parent.join(new_name);
+
+    if new_path.symlink_metadata().is_ok() {
+        return Err(TmsError::RenameError)
+            .attach_printable(format!("{} already exists", new_path.display()));
+    }
+    std::fs::rename(&old_path, &new_path)
+        .change_context(TmsError::RenameError)
+        .attach_printable_lazy(|| {
+            format!(
+                "Could not rename {} to {}",
+                old_path.display(),
+                new_path.display()
+            )
+        })?;
+
+    Ok((old_path, new_path))
+}
+
+/// Whether keys sent to the pane end up in a shell prompt instead of in some other program
+fn accepts_shell_input(pane_id: &str, command: &str) -> bool {
+    const SHELLS: &[&str] = &["sh", "ash", "bash", "dash", "fish", "ksh", "mksh", "zsh"];
+
+    // The pane tms was started from is back at the prompt as soon as tms exits
+    SHELLS.contains(&command.trim_start_matches('-'))
+        || (command == "tms" && std::env::var("TMUX_PANE").is_ok_and(|pane| pane == pane_id))
 }
 
 fn refresh_command(args: &RefreshCommand, config: &Config, tmux: &Tmux) -> Result<()> {

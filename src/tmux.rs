@@ -91,8 +91,21 @@ impl Tmux {
         self.execute_tmux_command(&["kill-session", "-t", session])
     }
 
-    pub fn rename_session(&self, session_name: &str) -> process::Output {
-        self.execute_tmux_command(&["rename-session", session_name])
+    pub fn rename_session(&self, session: &str, new_name: &str) -> process::Output {
+        self.execute_tmux_command(&["rename-session", "-t", session, new_name])
+    }
+
+    /// Changes the directory new windows of the session are opened in
+    pub fn set_session_path(&self, session: &str, path: &str) {
+        // `attach-session -c` is the only way to change the path of an existing session. The path is
+        // set before tmux tries to attach, which is expected to fail as there is no terminal.
+        // With `TMUX` set tmux would refuse to nest sessions before changing the path.
+        let _ = process::Command::new("tmux")
+            .args(["-L", &self.socket_name])
+            .args(["attach-session", "-t", session, "-c", path])
+            .env_remove("TMUX")
+            .stdin(process::Stdio::null())
+            .output();
     }
 
     pub fn attach_session(&self, session_name: Option<&str>, path: Option<&str>) -> std::io::Error {
@@ -209,6 +222,13 @@ impl Tmux {
         self.execute_tmux_command(&["select-window", "-t", window])
     }
 
+    // panes
+
+    pub fn list_session_panes(&self, format: &str, session: &str) -> String {
+        let output = self.execute_tmux_command(&["list-panes", "-s", "-t", session, "-F", format]);
+        Tmux::stdout_to_string(output)
+    }
+
     // miscellaneous
 
     pub fn send_keys(&self, command: &str, pane: Option<&str>) -> process::Output {
@@ -301,6 +321,6 @@ impl Tmux {
     }
 }
 
-fn is_in_tmux_session() -> bool {
+pub(crate) fn is_in_tmux_session() -> bool {
     std::env::var("TERM_PROGRAM").is_ok_and(|program| program == "tmux")
 }

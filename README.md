@@ -47,7 +47,8 @@ finder and a preview window. A config for use with `display-popup`, could look l
 
 Using this command you can automatically rename the active session along with the directory name and
 the active directory inside all the panes in the active session will be changed to the renamed
-directory
+directory. The directory is only renamed if it is named after the session, and panes running something
+other than a shell are left alone.
 
 `tms rename <new_session_name>`
 

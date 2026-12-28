@@ -10,6 +10,7 @@ pub enum TmsError {
     IoError,
     ConfigError,
     SessionNotFound(String),
+    RenameError,
 }
 
 impl Display for TmsError {
@@ -21,6 +22,7 @@ impl Display for TmsError {
             Self::IoError => write!(f, "IO Error"),
             Self::TuiError(inner) => write!(f, "TUI error: {inner}"),
             Self::SessionNotFound(inner) => write!(f, "Session {inner} not found"),
+            Self::RenameError => write!(f, "Could not rename session"),
         }
     }
 }

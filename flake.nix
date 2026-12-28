@@ -57,6 +57,7 @@
             ];
             nativeCheckInputs = [
               git
+              tmux
             ];
           };
           cargoArtifacts = craneLib.buildDepsOnly commonArgs;
