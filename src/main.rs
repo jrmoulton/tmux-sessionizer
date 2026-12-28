@@ -8,7 +8,7 @@ use tms::{
     cli::{Cli, SubCommandGiven},
     configs::SessionSortOrderConfig,
     error::{Result, Suggestion},
-    session::{create_sessions, SessionContainer},
+    session::{create_sessions, normalize_session_name, SessionContainer},
     tmux::Tmux,
 };
 
@@ -114,8 +114,7 @@ fn get_session_list(
         let (mut active_list, mut inactive_list): (Vec<String>, Vec<String>) =
             all_sessions.into_iter().partition(|session_name| {
                 // Check if this session name (or its normalized form) is active
-                // Tmux normalizes both dots and hyphens to underscores in session names
-                let normalized = session_name.replace(['.', '-'], "_");
+                let normalized = normalize_session_name(session_name);
                 active_names.contains(session_name.as_str())
                     || active_names.contains(&normalized.as_str())
             });
@@ -123,8 +122,7 @@ fn get_session_list(
         // Sort active sessions by timestamp (most recent first)
         active_list.sort_by_cached_key(|name| {
             // Find the timestamp for this session
-            // Tmux normalizes both dots and hyphens to underscores
-            let normalized = name.replace(['.', '-'], "_");
+            let normalized = normalize_session_name(name);
             active_sessions
                 .iter()
                 .find(|(active_name, _)| *active_name == name || *active_name == normalized)

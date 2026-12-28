@@ -15,7 +15,7 @@ use crate::{
     marks::{marks_command, MarksCommand},
     picker::Preview,
     repos::RepoProvider,
-    session::{create_sessions, SessionContainer},
+    session::{create_sessions, normalize_session_name, SessionContainer},
     tmux::Tmux,
     Result, TmsError,
 };
@@ -341,7 +341,7 @@ fn switch_command(config: Config, tmux: &Tmux) -> Result<()> {
     if let Some(target_session) =
         get_single_selection(&sessions, Some(Preview::SessionPane), &config, tmux)?
     {
-        tmux.switch_client(&target_session.replace('.', "_"));
+        tmux.switch_client(&normalize_session_name(&target_session));
     }
 
     Ok(())
@@ -418,7 +418,7 @@ fn config_command(cmd: &ConfigCommand, mut config: Config) -> Result<()> {
     if let Some(default_session) = args
         .default_session
         .clone()
-        .map(|val| val.replace('.', "_"))
+        .map(|val| normalize_session_name(&val))
     {
         config.default_session = Some(default_session);
     }

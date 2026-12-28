@@ -14,6 +14,12 @@ use crate::{
     Result,
 };
 
+/// The name tmux knows a session by. A `.` separates window and pane in tmux targets, so it can't be
+/// used in session names.
+pub fn normalize_session_name(name: &str) -> String {
+    name.replace('.', "_")
+}
+
 pub struct Session {
     pub name: String,
     pub session_type: SessionType,
@@ -51,7 +57,7 @@ impl Session {
     ) -> Result<()> {
         let repo = repo.resolve()?;
         let path = session_working_dir(repo)?.to_string()?;
-        let session_name = self.name.replace('.', "_");
+        let session_name = normalize_session_name(&self.name);
 
         if !tmux.session_exists(&session_name) {
             tmux.new_session(Some(&session_name), Some(&path));
@@ -65,7 +71,7 @@ impl Session {
     }
 
     fn switch_to_bookmark_session(&self, tmux: &Tmux, path: &Path, config: &Config) -> Result<()> {
-        let session_name = self.name.replace('.', "_");
+        let session_name = normalize_session_name(&self.name);
 
         if !tmux.session_exists(&session_name) {
             tmux.new_session(Some(&session_name), path.to_str());
@@ -241,6 +247,11 @@ fn append_bookmarks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalizing_session_name_only_replaces_dots() {
+        assert_eq!(normalize_session_name("foo-bar.nvim"), "foo-bar_nvim");
+    }
 
     #[test]
     fn verify_session_name_deduplication() {

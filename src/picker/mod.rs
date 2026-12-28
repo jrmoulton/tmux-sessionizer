@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     configs::PickerColorConfig,
     keymap::{Keymap, PickerAction},
+    session::normalize_session_name,
     tmux::Tmux,
     Result, TmsError,
 };
@@ -236,8 +237,7 @@ impl<'a> Picker<'a> {
                 let text = item.data.as_str();
                 // Check if this is an active session (make it bold)
                 if let Some(ref active) = self.active_sessions {
-                    // Tmux normalizes both dots and hyphens to underscores in session names
-                    let normalized = text.replace(['.', '-'], "_");
+                    let normalized = normalize_session_name(text);
                     if active.contains(text) || active.contains(&normalized) {
                         return ListItem::new(Span::styled(text, Style::default().bold()));
                     }
