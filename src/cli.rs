@@ -809,8 +809,6 @@ fn clone_repo_command(args: &CloneRepoCommand, config: Config, tmux: &Tmux) -> R
 
     let repo = RepoProvider::open(git_clone(&args.repository, &path)?, &config)?;
 
-    let mut session_name = repo_name.to_string();
-
     let switch = match config.clone_repo_switch.unwrap_or_default() {
         CloneRepoSwitchConfig::Always => true,
         CloneRepoSwitchConfig::Never => false,
@@ -820,18 +818,7 @@ fn clone_repo_command(args: &CloneRepoCommand, config: Config, tmux: &Tmux) -> R
         }
     };
 
-    if tmux.session_exists(&session_name) {
-        session_name = format!(
-            "{}/{}",
-            path.parent()
-                .unwrap()
-                .file_name()
-                .expect("The file name doesn't end in `..`")
-                .to_string()?,
-            session_name
-        );
-    }
-
+    let session_name = available_session_name(repo_name, &path, tmux)?;
     tmux.new_session(Some(&session_name), Some(&path.display().to_string()));
     tmux.set_up_tmux_env(&repo, &session_name)?;
     if switch {
@@ -839,6 +826,22 @@ fn clone_repo_command(args: &CloneRepoCommand, config: Config, tmux: &Tmux) -> R
     }
 
     Ok(())
+}
+
+/// The session name for a new repository, prefixed with the parent directory if already in use
+fn available_session_name(repo_name: &str, path: &Path, tmux: &Tmux) -> Result<String> {
+    let session_name = normalize_session_name(repo_name);
+    if !tmux.session_exists(&session_name) {
+        return Ok(session_name);
+    }
+
+    let parent = path
+        .parent()
+        .unwrap()
+        .file_name()
+        .expect("The file name doesn't end in `..`")
+        .to_string()?;
+    Ok(normalize_session_name(&format!("{parent}/{repo_name}")))
 }
 
 fn git_clone<'a>(repo: &str, target: &'a Path) -> Result<&'a Path> {
@@ -864,20 +867,7 @@ fn init_repo_command(args: &InitRepoCommand, config: Config, tmux: &Tmux) -> Res
     let repo = gix::init(&path).change_context(TmsError::GitError)?;
     let repo = RepoProvider::Git(Box::new(repo));
 
-    let mut session_name = args.repository.to_string();
-
-    if tmux.session_exists(&session_name) {
-        session_name = format!(
-            "{}/{}",
-            path.parent()
-                .unwrap()
-                .file_name()
-                .expect("The file name doesn't end in `..`")
-                .to_string()?,
-            session_name
-        );
-    }
-
+    let session_name = available_session_name(&args.repository, &path, tmux)?;
     tmux.new_session(Some(&session_name), Some(&path.display().to_string()));
     tmux.set_up_tmux_env(&repo, &session_name)?;
     tmux.switch_to_session(&session_name);
