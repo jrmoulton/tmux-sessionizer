@@ -805,16 +805,24 @@ fn clone_repo_command(args: &CloneRepoCommand, config: Config, tmux: &Tmux) -> R
     });
     path.push(repo_name);
 
-    let previous_session = tmux.current_session("#{session_name}");
-
     let repo = RepoProvider::open(git_clone(&args.repository, &path)?, &config)?;
 
     let switch = match config.clone_repo_switch.unwrap_or_default() {
         CloneRepoSwitchConfig::Always => true,
         CloneRepoSwitchConfig::Never => false,
         CloneRepoSwitchConfig::Foreground => {
-            let active_session = tmux.current_session("#{session_name}");
-            previous_session == active_session
+            std::env::var("TMUX_PANE").map_or(true, |previous_pane| {
+                let pane = tmux.display_message("#{pane_id},#{pane_current_command}");
+                let mut details = pane.trim_end_matches("\n").splitn(2, ',');
+
+                if let (Some(pane_id), Some(pane_current_command)) =
+                    (details.next(), details.next())
+                {
+                    previous_pane == pane_id && pane_current_command == "tms"
+                } else {
+                    true
+                }
+            })
         }
     };
 
@@ -823,6 +831,8 @@ fn clone_repo_command(args: &CloneRepoCommand, config: Config, tmux: &Tmux) -> R
     tmux.set_up_tmux_env(&repo, &session_name)?;
     if switch {
         tmux.switch_to_session(&session_name);
+    } else {
+        println!("Session created as {session_name}")
     }
 
     Ok(())
